@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Streamline Flow XR</title>
+    <style>
+        :root {
+            --bg-color: #0a0a0f;
+            --text-color: #ffffff;
+            --accent-color: #00d4ff;
+            --panel-bg: rgba(10, 10, 15, 0.85);
+        }
+
+        body {
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+            background-color: var(--bg-color);
+            color: var(--text-color);
+            font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            user-select: none;
+        }
+
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 1;
+        }
+
+        /* UI Panel */
+        #ui-panel {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            width: 90%;
+            max-width: 400px;
+            background: var(--panel-bg);
+            backdrop-filter: blur(10px);
+            padding: 20px;
+            border-radius: 16px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 4px 30px rgba(0, 0, 0, 0.5);
+            z-index: 10;
+            transition: opacity 0.3s;
+        }
+
+        h1 {
+            font-size: 14px;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            color: var(--accent-color);
+            margin: 0 0 15px 0;
+            text-align: center;
+            text-shadow: 0 0 10px rgba(0, 212, 255, 0.5);
+        }
+
+        .control-group {
+            margin-bottom: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        label {
+            font-size: 12px;
+            font-weight: 500;
+            width: 70px;
+        }
+
+        input[type="range"] {
+            -webkit-appearance: none;
+            width: 100%;
+            height: 4px;
+            background: rgba(255, 255, 255, 0.2);
+            border-radius: 2px;
+            outline: none;
+            flex-grow: 1;
+            margin-left: 10px;
+        }
+
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            width: 16px;
+            height: 16px;
+            border-radius: 50%;
+            background: var(--accent-color);
+            cursor: pointer;
+            box-shadow: 0 0 10px var(--accent-color);
+            transition: transform 0.1s;
+        }
+
+        input[type="range"]::-webkit-slider-thumb:hover {
+            transform: scale(1.2);
+        }
+
+        /* Hide UI in VR */
+        body.xr-presenting #ui-panel {
+            display: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="canvas-container"></div>
+
+    <div id="ui-panel">
+        <h1>Streamline Engine</h1>
+        <div class="control-group">
+            <label>Speed</label>
+            <input type="range" id="speedInput" min="0.1" max="5.0" step="0.1" value="1.5">
+        </div>
+        <div class="control-group">
+            <label>Twist</label>
+            <input type="range" id="twistInput" min="0" max="3.0" step="0.1" value="0.5">
+        </div>
+        <div class="control-group">
+            <label>Bloom</label>
+            <input type="range" id="bloomInput" min="0.1" max="2.0" step="0.1" value="1.0">
+        </div>
+        <div class="control-group">
+            <label>Color</label>
+            <input type="range" id="hueInput" min="0" max="1" step="0.01" value="0.55">
+        </div>
+    </div>
+
+    <!-- Import Map for Three.js -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+        // --- Configuration ---
+        const CONFIG = {
+            count: 4000,           // Number of stream lines
+            radius: 8,             // Tunnel radius
+            length: 100,           // Tunnel length
+            segmentLength: 2.0     // Visual length of each stream line
+        };
+
+        // --- State ---
+        const state = {
+            speed: 1.5,
+            twist: 0.5,
+            bloom: 1.0,
+            hue: 0.55
+        };
+
+        // --- Setup Scene ---
+        const container = document.getElementById('canvas-container');
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x0a0a0f);
+        // Add some fog for depth fading
+        scene.fog = new THREE.FogExp2(0x0a0a0f, 0.03);
+
+        const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 200);
+        camera.position.set(0, 0, 0);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+        renderer.setPixelRatio(window.devicePixelRatio);
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.xr.enabled = true; // Enable WebXR
+        container.appendChild(renderer.domElement);
+
+        // Add VR Button
+        document.body.appendChild(VRButton.createButton(renderer));
+        
+        // Handle XR Session start/end for UI visibility
+        renderer.xr.addEventListener('sessionstart', () => document.body.classList.add('xr-presenting'));
+        renderer.xr.addEventListener('sessionend', () => document.body.classList.remove('xr-presenting'));
+
+        // --- Geometry Generation (Streamlines) ---
+        // We will use LineSegments. Each "particle" is a line segment defined by 2 vertices.
+        // We move them in the shader to save CPU cycles.
+        
+        const geometry = new THREE.BufferGeometry();
+        const positions = [];
+        const randoms = []; // Stores: [radiusOffset, speedOffset, angleOffset]
+        const colors = [];
+
+        for (let i = 0; i < CONFIG.count; i++) {
+            // Base Z position (spread along the tunnel length)
+            const z = (Math.random() * CONFIG.length) - (CONFIG.length / 2);
+            
+            // Random attributes per line
+            const radiusOffset = (Math.random() - 0.5) * 2; // Variance in tunnel width
+            const speedOffset = Math.random() * 0.5 + 0.5; // Some lines move faster
+            const angleOffset = Math.random() * Math.PI * 2; // Starting angle around tube
+            
+            // Vertex 1 (Head)
+            positions.push(0, 0, z);
+            randoms.push(radiusOffset, speedOffset, angleOffset);
+            colors.push(0, 0, 1); // Logic handled in shader, acts as vertex index
+
+            // Vertex 2 (Tail)
+            positions.push(0, 0, z - CONFIG.segmentLength); // Initial offset, shader handles dynamics
+            randoms.push(radiusOffset, speedOffset, angleOffset);
+            colors.push(0, 0, 0); // Logic handled in shader
+        }
+
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        geometry.setAttribute('aRandom', new THREE.Float32BufferAttribute(randoms, 3));
+        geometry.setAttribute('aIdx', new THREE.Float32BufferAttribute(colors, 1)); // 1 for Head, 0 for Tail
+
+        // --- Shader Material ---
+        const vertexShader = `
+            uniform float uTime;
+            uniform float uSpeed;
+            uniform float uTwist;
+            uniform float uRadius;
+            uniform float uLength;
+            
+            attribute vec3 aRandom; // x: radOffset, y: speedOffset, z: angleOffset
+            attribute float aIdx;   // 1.0 = head, 0.0 = tail
+            
+            varying float vDepth;
+            varying float vSpeed;
+
+            void main() {
+                vSpeed = aRandom.y;
+                
+                // Calculate Z movement
+                // Base Z from position attribute
+                float zBase = position.z;
+                
+                // Dynamic movement
+                float zOffset = uTime * uSpeed * aRandom.y * 5.0;
+                
+                // Loop Z within range [-Length/2, Length/2]
+                float totalZ = zBase + zOffset;
+                float z = mod(totalZ, uLength) - (uLength * 0.5);
+                
+                // Lag the tail vertex to create length stretching based on speed
+                if (aIdx < 0.5) {
+                    z -= (0.5 + uSpeed * 0.2); 
+                }
+
+                // Calculate Spiral XY position based on Z
+                float angle = aRandom.z + (z * uTwist * 0.1);
+                
+                // Varying radius
+                float r = uRadius + aRandom.x * 2.0;
+                
+                float x = cos(angle) * r;
+                float y = sin(angle) * r;
+
+                vec3 finalPos = vec3(x, y, z);
+                
+                gl_Position = projectionMatrix * modelViewMatrix * vec4(finalPos, 1.0);
+                
+                // Pass depth to fragment for fading
+                vDepth = smoothstep(uLength * 0.4, -uLength * 0.4, z);
+            }
+        `;
+
+        const fragmentShader = `
+            uniform vec3 uColor;
+            uniform float uBloom;
+            
+            varying float vDepth;
+            varying float vSpeed;
+
+            void main() {
+                // Fade out at ends of tunnel
+                float alpha = vDepth;
+                
+                // Core color + brightness based on speed
+                vec3 color = uColor;
+                
+                // Shift hue slightly based on speed
+                color += vec3(0.1, 0.1, 0.2) * (vSpeed - 0.5);
+
+                // Add "Bloom" intensity
+                color *= uBloom * 2.0;
+
+                gl_FragColor = vec4(color, alpha);
+            }
+        `;
+
+        const material = new THREE.ShaderMaterial({
+            vertexShader: vertexShader,
+            fragmentShader: fragmentShader,
+            uniforms: {
+                uTime: { value: 0 },
+                uSpeed: { value: state.speed },
+                uTwist: { value: state.twist },
+                uRadius: { value: CONFIG.radius },
+                uLength: { value: CONFIG.length },
+                uColor: { value: new THREE.Color().setHSL(state.hue, 1.0, 0.5) },
+                uBloom: { value: state.bloom }
+            },
+            transparent: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false,
+            side: THREE.DoubleSide
+        });
+
+        const streamSystem = new THREE.LineSegments(geometry, material);
+        scene.add(streamSystem);
+
+        // --- Interaction ---
+        
+        // Listeners
+        document.getElementById('speedInput').addEventListener('input', (e) => {
+            state.speed = parseFloat(e.target.value);
+            material.uniforms.uSpeed.value = state.speed;
+        });
+
+        document.getElementById('twistInput').addEventListener('input', (e) => {
+            state.twist = parseFloat(e.target.value);
+            material.uniforms.uTwist.value = state.twist;
+        });
+
+        document.getElementById('bloomInput').addEventListener('input', (e) => {
+            state.bloom = parseFloat(e.target.value);
+            material.uniforms.uBloom.value = state.bloom;
+        });
+
+        document.getElementById('hueInput').addEventListener('input', (e) => {
+            state.hue = parseFloat(e.target.value);
+            const c = new THREE.Color().setHSL(state.hue, 0.9, 0.5);
+            // Convert to vector for shader
+            material.uniforms.uColor.value = c;
+            // Update accent colors in UI
+            document.documentElement.style.setProperty('--accent-color', '#' + c.getHexString());
+        });
+
+        window.addEventListener('resize', onWindowResize, false);
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // --- Animation Loop ---
+
+        const clock = new THREE.Clock();
+
+        renderer.setAnimationLoop(function () {
+            const delta = clock.getDelta();
+            
+            // Update Shader Time
+            material.uniforms.uTime.value += delta;
+
+            // Gentle camera rotation for non-VR
+            if (!renderer.xr.isPresenting) {
+                // Add a subtle sway to the camera
+                const time = clock.getElapsedTime();
+                camera.position.x = Math.sin(time * 0.2) * 2;
+                camera.position.y = Math.cos(time * 0.3) * 2;
+                camera.rotation.z = Math.sin(time * 0.1) * 0.1;
+                camera.lookAt(0, 0, -20);
+            }
+
+            renderer.render(scene, camera);
+        });
+
+    </script>
+</body>
+</html>

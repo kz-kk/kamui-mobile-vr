@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Cosmic Particles WebXR</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #0a0a0f;
+            color: #fff;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            overflow: hidden;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        #info {
+            position: absolute;
+            top: 20px;
+            left: 0;
+            width: 100%;
+            text-align: center;
+            pointer-events: none;
+            z-index: 10;
+            text-shadow: 0 0 10px #00d4ff;
+        }
+
+        h1 {
+            font-size: 1.2rem;
+            margin: 0;
+            font-weight: 300;
+            letter-spacing: 2px;
+            color: #00d4ff;
+        }
+
+        p {
+            font-size: 0.8rem;
+            opacity: 0.8;
+            margin-top: 5px;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        /* Customizing VR Button if needed, though Three.js default is good */
+        #VRButton {
+            font-family: inherit !important;
+            background: rgba(0, 212, 255, 0.2) !important;
+            border: 1px solid #00d4ff !important;
+            color: #00d4ff !important;
+            border-radius: 20px !important;
+            font-weight: bold !important;
+            transition: all 0.3s ease;
+        }
+        #VRButton:hover {
+            background: #00d4ff !important;
+            color: #0a0a0f !important;
+            box-shadow: 0 0 15px #00d4ff;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="info">
+        <h1>PARTICLE COSMOS</h1>
+        <p>Drag to rotate &bull; Enter VR to Immerse</p>
+    </div>
+
+    <!-- Import Map for Three.js -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+        let camera, scene, renderer;
+        let particleSystem;
+        let clock;
+        
+        // Configuration
+        const ACCENT_COLOR = 0x00d4ff;
+        const BG_COLOR = 0x0a0a0f;
+        const PARTICLE_COUNT = 15000;
+        const PARTICLE_SIZE = 0.15;
+        const RADIUS = 40;
+
+        init();
+        animate();
+
+        function init() {
+            // Scene Setup
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(BG_COLOR);
+            scene.fog = new THREE.FogExp2(BG_COLOR, 0.02);
+
+            // Camera Setup
+            camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera.position.set(0, 0, 5); // Start slightly back
+
+            // Renderer Setup
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.xr.enabled = true; // Enable WebXR
+            document.body.appendChild(renderer.domElement);
+
+            // Add VR Button
+            document.body.appendChild(VRButton.createButton(renderer));
+
+            // Create Texture for Particles (Soft Glow)
+            const sprite = createParticleTexture();
+
+            // Geometry
+            const geometry = new THREE.BufferGeometry();
+            const positions = [];
+            const colors = [];
+            const sizes = [];
+
+            const colorObj = new THREE.Color();
+
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                // Spherical distribution
+                const r = Math.random() * RADIUS;
+                const theta = Math.random() * Math.PI * 2;
+                const phi = Math.acos(2 * Math.random() - 1);
+
+                const x = r * Math.sin(phi) * Math.cos(theta);
+                const y = r * Math.sin(phi) * Math.sin(theta);
+                const z = r * Math.cos(phi);
+
+                positions.push(x, y, z);
+
+                // Color variation based on accent
+                // Mix between Cyan (Accent) and Blue/Purple
+                const vx = (x / RADIUS) + 0.5;
+                const vy = (y / RADIUS) + 0.5;
+                const vz = (z / RADIUS) + 0.5;
+
+                // Base accent
+                colorObj.setHex(ACCENT_COLOR);
+                
+                // Shift hue slightly for variation
+                colorObj.offsetHSL(Math.random() * 0.2 - 0.1, 0, 0); 
+                
+                colors.push(colorObj.r, colorObj.g, colorObj.b);
+
+                // Random sizes
+                sizes.push(Math.random() * 2); 
+            }
+
+            geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+            geometry.setAttribute('size', new THREE.Float32BufferAttribute(sizes, 1));
+
+            // Material
+            const material = new THREE.PointsMaterial({
+                size: PARTICLE_SIZE,
+                map: sprite,
+                vertexColors: true,
+                blending: THREE.AdditiveBlending,
+                depthTest: false,
+                transparent: true,
+                opacity: 0.8
+            });
+
+            // Shader injection for size attenuation fix in WebXR if needed, 
+            // but standard PointsMaterial usually handles it okay. 
+            // Let's stick to standard for stability.
+
+            particleSystem = new THREE.Points(geometry, material);
+            scene.add(particleSystem);
+
+            // Add a container for rotation (so VR user stays still, world moves, or vice versa)
+            // In this case, we rotate the particle system
+            
+            clock = new THREE.Clock();
+
+            // Event Listeners
+            window.addEventListener('resize', onWindowResize);
+            
+            // Simple interaction for desktop/mobile non-VR
+            let isDragging = false;
+            let previousMousePosition = { x: 0, y: 0 };
+            
+            renderer.domElement.addEventListener('pointerdown', (e) => {
+                isDragging = true;
+                previousMousePosition = { x: e.clientX, y: e.clientY };
+            });
+
+            renderer.domElement.addEventListener('pointermove', (e) => {
+                if(isDragging) {
+                    const deltaMove = {
+                        x: e.clientX - previousMousePosition.x,
+                        y: e.clientY - previousMousePosition.y
+                    };
+                    
+                    const rotateSpeed = 0.005;
+                    particleSystem.rotation.y += deltaMove.x * rotateSpeed;
+                    particleSystem.rotation.x += deltaMove.y * rotateSpeed;
+                    
+                    previousMousePosition = { x: e.clientX, y: e.clientY };
+                }
+            });
+
+            renderer.domElement.addEventListener('pointerup', () => isDragging = false);
+        }
+
+        // Texture Generator
+        function createParticleTexture() {
+            const canvas = document.createElement('canvas');
+            canvas.width = 32;
+            canvas.height = 32;
+            const context = canvas.getContext('2d');
+            
+            // Radial Gradient
+            const gradient = context.createRadialGradient(16, 16, 0, 16, 16, 16);
+            gradient.addColorStop(0, 'rgba(255,255,255,1)');
+            gradient.addColorStop(0.2, 'rgba(0, 212, 255, 1)');
+            gradient.addColorStop(0.5, 'rgba(0, 50, 80, 0.5)');
+            gradient.addColorStop(1, 'rgba(0,0,0,0)');
+            
+            context.fillStyle = gradient;
+            context.fillRect(0, 0, 32, 32);
+            
+            const texture = new THREE.CanvasTexture(canvas);
+            return texture;
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            // Using setAnimationLoop is mandatory for WebXR
+            renderer.setAnimationLoop(render);
+        }
+
+        function render() {
+            const delta = clock.getDelta();
+            const time = clock.getElapsedTime();
+
+            // Gentle auto-rotation
+            particleSystem.rotation.y += 0.05 * delta;
+            
+            // Wave effect on particles
+            const positions = particleSystem.geometry.attributes.position.array;
+            
+            // Subtle pulse
+            const pulseScale = 1 + Math.sin(time * 0.5) * 0.05;
+            particleSystem.scale.set(pulseScale, pulseScale, pulseScale);
+
+            renderer.render(scene, camera);
+        }
+    </script>
+</body>
+</html>

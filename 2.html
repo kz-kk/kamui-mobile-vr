@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Dark Luminous World WebXR</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #0a0a0f;
+            color: #fff;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            overflow: hidden;
+        }
+        #overlay {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            pointer-events: none;
+            z-index: 10;
+        }
+        h1 {
+            font-size: 1.2rem;
+            margin: 0;
+            text-shadow: 0 0 10px #00d4ff;
+            font-weight: 300;
+            letter-spacing: 2px;
+        }
+        p {
+            font-size: 0.8rem;
+            color: #aaa;
+            margin-top: 5px;
+        }
+        /* VR Button styling override if needed, usually handled by library */
+    </style>
+</head>
+<body>
+    <div id="overlay">
+        <h1>LUMINOUS FLUX</h1>
+        <p>Experiencing the dark void.</p>
+    </div>
+
+    <!-- Import Map for Three.js -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { VRButton } from 'three/addons/webxr/VRButton.js';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        let camera, scene, renderer;
+        let stars, starGeo;
+        let linesMesh;
+        let meteors = [];
+        const clock = new THREE.Clock();
+
+        // Configuration
+        const LINE_COUNT = 80;
+        const SEGMENTS = 50;
+        const THEME_ACCENT = 0x00d4ff;
+        const THEME_BG = 0x0a0a0f;
+
+        init();
+        animate();
+
+        function init() {
+            // Scene Setup
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(THEME_BG);
+            scene.fog = new THREE.FogExp2(THEME_BG, 0.02);
+
+            // Camera
+            camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera.position.set(0, 1.6, 5); // Standard VR height
+
+            // Renderer
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.xr.enabled = true;
+            document.body.appendChild(renderer.domElement);
+
+            // VR Button
+            document.body.appendChild(VRButton.createButton(renderer));
+
+            // Controls (for non-VR desktop/mobile)
+            const controls = new OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.05;
+            controls.target.set(0, 1.6, 0);
+
+            // 1. Create Stars
+            createStars();
+
+            // 2. Create Dancing Lines
+            createDancingLines();
+
+            // Lights
+            const ambientLight = new THREE.AmbientLight(0x404040);
+            scene.add(ambientLight);
+
+            // Event Listeners
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        function createStars() {
+            const count = 3000;
+            const positions = new Float32Array(count * 3);
+            const sizes = new Float32Array(count);
+            
+            for(let i=0; i<count; i++) {
+                const x = (Math.random() - 0.5) * 60;
+                const y = (Math.random() - 0.5) * 60 + 10; // Bias upwards
+                const z = (Math.random() - 0.5) * 60;
+                
+                positions[i*3] = x;
+                positions[i*3+1] = y;
+                positions[i*3+2] = z;
+                
+                sizes[i] = Math.random() * 1.5;
+            }
+
+            starGeo = new THREE.BufferGeometry();
+            starGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            starGeo.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+
+            // Custom shader for twinkling stars
+            const starMat = new THREE.ShaderMaterial({
+                uniforms: {
+                    time: { value: 0 },
+                    color: { value: new THREE.Color(0xffffff) }
+                },
+                vertexShader: `
+                    attribute float size;
+                    uniform float time;
+                    varying float vAlpha;
+                    void main() {
+                        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+                        gl_Position = projectionMatrix * mvPosition;
+                        
+                        // Twinkle effect based on position and time
+                        float twinkle = sin(time * 2.0 + position.x * 10.0 + position.z * 5.0);
+                        vAlpha = 0.5 + 0.5 * twinkle;
+                        
+                        gl_PointSize = size * (30.0 / -mvPosition.z);
+                    }
+                `,
+                fragmentShader: `
+                    uniform vec3 color;
+                    varying float vAlpha;
+                    void main() {
+                        float dist = length(gl_PointCoord - vec2(0.5));
+                        if (dist > 0.5) discard;
+                        
+                        // Soft glow
+                        float strength = 1.0 - (dist * 2.0);
+                        strength = pow(strength, 2.0);
+                        
+                        gl_FragColor = vec4(color, strength * vAlpha);
+                    }
+                `,
+                transparent: true,
+                depthWrite: false,
+                blending: THREE.AdditiveBlending
+            });
+
+            stars = new THREE.Points(starGeo, starMat);
+            scene.add(stars);
+        }
+
+        function createDancingLines() {
+            // We create a single geometry containing multiple lines
+            const positions = new Float32Array(LINE_COUNT * SEGMENTS * 3);
+            const indices = [];
+            const colors = new Float32Array(LINE_COUNT * SEGMENTS * 3);
+
+            const color1 = new THREE.Color(THEME_ACCENT);
+            const color2 = new THREE.Color(0x9900ff); // Purple accent
+
+            for (let i = 0; i < LINE_COUNT; i++) {
+                for (let j = 0; j < SEGMENTS; j++) {
+                    // Initial dummy positions
+                    const index = (i * SEGMENTS + j) * 3;
+                    positions[index] = 0;
+                    positions[index + 1] = 0;
+                    positions[index + 2] = 0;
+
+                    // Gradient color per line
+                    const mixedColor = color1.clone().lerp(color2, i / LINE_COUNT);
+                    colors[index] = mixedColor.r;
+                    colors[index + 1] = mixedColor.g;
+                    colors[index + 2] = mixedColor.b;
+
+                    // Connect segments within a line
+                    if (j < SEGMENTS - 1) {
+                        const baseIdx = i * SEGMENTS + j;
+                        indices.push(baseIdx, baseIdx + 1);
+                    }
+                }
+            }
+
+            const geometry = new THREE.BufferGeometry();
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+            geometry.setIndex(indices);
+
+            const material = new THREE.LineBasicMaterial({
+                vertexColors: true,
+                blending: THREE.AdditiveBlending,
+                transparent: true,
+                opacity: 0.4,
+                depthWrite: false,
+                linewidth: 1 // Note: linewidth only works on WebGL1 usually, will be 1px on most browsers
+            });
+
+            linesMesh = new THREE.LineSegments(geometry, material);
+            scene.add(linesMesh);
+        }
+
+        function updateDancingLines(t) {
+            const positions = linesMesh.geometry.attributes.position.array;
+
+            for (let i = 0; i < LINE_COUNT; i++) {
+                // Determine a unique flow for each line
+                const radiusBase = 2 + (i % 5) * 2; 
+                const speed = 0.2 + (i % 3) * 0.1;
+                const offset = i * 0.5;
+
+                for (let j = 0; j < SEGMENTS; j++) {
+                    const idx = (i * SEGMENTS + j) * 3;
+                    
+                    // Normalized height (0 to 1)
+                    const h = j / SEGMENTS;
+                    
+                    // Wavy motion calculations
+                    // y moves up, resets
+                    const yPos = (h * 15) - 2; 
+                    
+                    // Spiral x and z
+                    const angle = t * speed + h * 5 + offset;
+                    const spiralR = radiusBase + Math.sin(t * 1.5 + h * 10) * 1.0;
+
+                    // Noise-like distortion
+                    const noiseX = Math.sin(yPos * 0.5 + t) * 1.5;
+                    const noiseZ = Math.cos(yPos * 0.3 + t * 0.8) * 1.5;
+
+                    positions[idx] = Math.sin(angle) * spiralR + noiseX;
+                    positions[idx + 1] = yPos + Math.sin(t + i) * 1.0; // slight vertical bob
+                    positions[idx + 2] = Math.cos(angle) * spiralR + noiseZ;
+                }
+            }
+            linesMesh.geometry.attributes.position.needsUpdate = true;
+        }
+
+        function spawnMeteor() {
+            const geometry = new THREE.BufferGeometry();
+            const startX = (Math.random() - 0.5) * 40;
+            const startY = 15 + Math.random() * 10;
+            const startZ = (Math.random() - 0.5) * 40;
+            
+            // Destination (falling down and somewhere)
+            const endX = startX + (Math.random() - 0.5) * 20;
+            const endY = -5;
+            const endZ = startZ + (Math.random() - 0.5) * 20;
+
+            // Create a tail
+            const points = [];
+            points.push(new THREE.Vector3(startX, startY, startZ));
+            points.push(new THREE.Vector3(startX, startY, startZ)); // Tail point
+
+            geometry.setFromPoints(points);
+
+            const material = new THREE.LineBasicMaterial({
+                color: 0xffffff,
+                transparent: true,
+                opacity: 1,
+                blending: THREE.AdditiveBlending
+            });
+
+            const line = new THREE.Line(geometry, material);
+            scene.add(line);
+
+            meteors.push({
+                mesh: line,
+                start: new THREE.Vector3(startX, startY, startZ),
+                end: new THREE.Vector3(endX, endY, endZ),
+                progress: 0,
+                speed: 0.01 + Math.random() * 0.02
+            });
+        }
+
+        function updateMeteors() {
+            // Chance to spawn
+            if (Math.random() < 0.03) {
+                spawnMeteor();
+            }
+
+            for (let i = meteors.length - 1; i >= 0; i--) {
+                const m = meteors[i];
+                m.progress += m.speed;
+
+                // Move head
+                const currentPos = new THREE.Vector3().lerpVectors(m.start, m.end, m.progress);
+                
+                // Move tail (lagging behind)
+                const tailProgress = Math.max(0, m.progress - 0.1);
+                const tailPos = new THREE.Vector3().lerpVectors(m.start, m.end, tailProgress);
+
+                const positions = m.mesh.geometry.attributes.position.array;
+                positions[0] = currentPos.x;
+                positions[1] = currentPos.y;
+                positions[2] = currentPos.z;
+                positions[3] = tailPos.x;
+                positions[4] = tailPos.y;
+                positions[5] = tailPos.z;
+                m.mesh.geometry.attributes.position.needsUpdate = true;
+
+                // Fade out near end
+                if (m.progress > 0.8) {
+                    m.mesh.material.opacity = (1.0 - m.progress) * 5.0;
+                }
+
+                if (m.progress >= 1) {
+                    scene.remove(m.mesh);
+                    m.mesh.geometry.dispose();
+                    m.mesh.material.dispose();
+                    meteors.splice(i, 1);
+                }
+            }
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function animate() {
+            renderer.setAnimationLoop(render);
+        }
+
+        function render() {
+            const time = clock.getElapsedTime();
+
+            // 1. Update Stars Uniform
+            if (stars.material.uniforms) {
+                stars.material.uniforms.time.value = time;
+            }
+            // Rotate starfield slowly
+            stars.rotation.y = time * 0.02;
+
+            // 2. Update Lines
+            updateDancingLines(time);
+
+            // 3. Update Meteors
+            updateMeteors();
+
+            renderer.render(scene, camera);
+        }
+    </script>
+</body>
+</html>
